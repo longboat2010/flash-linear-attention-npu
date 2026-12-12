@@ -164,6 +164,7 @@ private:
                                                uint32_t targetRows);
     __aicore__ inline bool ResolveChunk(uint32_t chunkIdx, uint32_t &i_b, uint32_t &i_t,
                                         uint64_t &bos, uint32_t &seqLen);
+    __aicore__ inline uint32_t ChunkIndex(uint32_t loop, uint32_t bIdx, uint32_t blockNum) const;
     __aicore__ inline bool Arch32UseDirectVector() const;
     __aicore__ inline bool Arch35UseDirectRegbase() const;
 
@@ -2473,6 +2474,19 @@ __aicore__ inline bool CausalConv1dBwdKernel<inputT, calT>::ResolveChunk(
 }
 
 template <typename inputT, typename calT>
+__aicore__ inline uint32_t CausalConv1dBwdKernel<inputT, calT>::ChunkIndex(
+    uint32_t loop, uint32_t bIdx, uint32_t blockNum) const
+{
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+    return loop * blockNum + bIdx;
+#else
+    return (bIdx < tailChunk_)
+        ? (bIdx * (chunkPerCore_ + 1) + loop)
+        : (bIdx * chunkPerCore_ + tailChunk_ + loop);
+#endif
+}
+
+template <typename inputT, typename calT>
 __aicore__ inline bool CausalConv1dBwdKernel<inputT, calT>::Arch32UseDirectVector() const
 {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 2201)
@@ -2648,9 +2662,7 @@ __aicore__ inline void CausalConv1dBwdKernel<inputT, calT>::Process()
         // shapes pay an O(segments) rescan per window (still better than the
         // O(numChunks) naive scan).
         for (uint32_t loop = 0; loop < loopC; loop++) {
-            uint32_t chunkIdx = (bIdx < tailChunk_)
-                ? (bIdx * (chunkPerCore_ + 1) + loop)
-                : (bIdx * chunkPerCore_ + tailChunk_ + loop);
+            uint32_t chunkIdx = ChunkIndex(loop, bIdx, blockNum);
 
             if (chunkIdx >= numChunks_) {
                 continue;
@@ -2678,9 +2690,7 @@ __aicore__ inline void CausalConv1dBwdKernel<inputT, calT>::Process()
                     if (nextLoop >= loopC || directTilePrefetched[nextSlot]) {
                         continue;
                     }
-                    uint32_t nextChunkIdx = (bIdx < tailChunk_)
-                        ? (bIdx * (chunkPerCore_ + 1) + nextLoop)
-                        : (bIdx * chunkPerCore_ + tailChunk_ + nextLoop);
+                    uint32_t nextChunkIdx = ChunkIndex(nextLoop, bIdx, blockNum);
                     if (nextChunkIdx >= numChunks_) {
                         continue;
                     }
@@ -2709,9 +2719,7 @@ __aicore__ inline void CausalConv1dBwdKernel<inputT, calT>::Process()
                 if (loop + 1U < loopC) {
                     // Prefetch twin: chunkIdx+1 of the same monotone run (see
                     // the ResolveChunk cache contract above).
-                    uint32_t nextChunkIdx = (bIdx < tailChunk_)
-                        ? (bIdx * (chunkPerCore_ + 1) + loop + 1U)
-                        : (bIdx * chunkPerCore_ + tailChunk_ + loop + 1U);
+                    uint32_t nextChunkIdx = ChunkIndex(loop + 1U, bIdx, blockNum);
                     if (nextChunkIdx < numChunks_) {
                         uint32_t nextB = 0;
                         uint32_t nextT = 0;
